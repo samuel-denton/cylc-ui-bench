@@ -15,7 +15,7 @@ examples:
   cylc-ui-bench run upstream/master my-branch
 
   # overnight: 4 sessions 30 minutes apart, at two scales
-  nohup cylc-ui-bench run -n 4 -d 30 --scale 10x500x2 --scale 2x2500x2 \\
+  nohup cylc-ui-bench run -n 4 -d 30 --scale 1x500x2 --scale 2x1000x2 \\
     upstream/master my-branch > overnight.out 2>&1 &
 """
 
@@ -42,7 +42,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest='command', metavar='COMMAND', required=True)
 
     def describe(s):
-        scale = f'scale: {s.scale_help}' if s.scaled else '(not scaled)'
+        scale = f"default scale {' '.join(s.default_scales)}" if s.scaled else '(not scaled)'
         return f'  {s.name:<10} {s.description}\n  {"":<10} {scale}; {s.default_iterations} iterations'
 
     suites = '\n'.join(describe(s) for s in SUITES.values())

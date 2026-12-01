@@ -8,7 +8,7 @@ Suites:
 | Suite | What it measures |
 |---|---|
 | `store` | workflows Vuex store mutations (initial load, spawning/pruning a cycle, updating every node, removing a workflow) and the memory a loaded store retains |
-| `tree` | Tree view rendering in happy-dom: mounting (every cycle, family and task), expanding tasks to show jobs, updating every node, filtering by ID; and the memory a mounted view uses and any retained after unmounting |
+| `tree` | Tree view rendering: mounting (every cycle, family and task), expanding tasks to show jobs, updating every node, filtering by ID; and the memory a mounted view uses and any retained after unmounting |
 | `graph` | Graph view layout, using the view's own methods: generating the Graphviz dot code, and laying out (dot code, Graphviz and processing the result) top-bottom, left-right and grouped by cycle. Not rendering: nodes are given a fixed size, as happy-dom can't measure SVG |
 
 The synthetic workflow's graph (used by `graph`) is layered within each cycle,
@@ -16,14 +16,23 @@ about sqrt(tasks) wide, with ~1.3 edges per task and an edge between
 consecutive cycles.
 
 Render suites (e.g. `tree`) mount the real views with Vuetify, the Vuex store
-and the `WorkflowService`'s subscription handling (with no network), in
-[happy-dom](https://github.com/capricorn86/happy-dom). Their timings cover Vue,
-Vuetify and DOM work but not browser layout or paint, and their memory figures
-are inflated by happy-dom's DOM, so they are for comparing refs rather than
-absolute numbers.
+and the `WorkflowService`'s subscription handling (with no network), in the
+ref's own test DOM: [happy-dom](https://github.com/capricorn86/happy-dom) since
+September 2026, jsdom before (the summary warns when refs differ). Their
+timings cover Vue, Vuetify and DOM work but not browser layout or paint, and
+their memory figures are inflated by the test DOM, so they are for comparing
+refs rather than absolute numbers.
 
-Suites marked as scaled run against a synthetic workflow of configurable size
-(`CYCLESxTASKSxJOBS`, e.g. `10x500x2`).
+Scaled suites run against a synthetic workflow of configurable size
+(`CYCLESxTASKSxJOBS`, e.g. `10x500x2`). Each has a default (`store` 10x500x2,
+`tree` 2x500x2, `graph` 2x1000x2); scales given with `--scale` apply to all of
+them. `tree` uses about 0.5 MiB of memory per task, so keep it to a few
+thousand tasks.
+
+Speed-ups from algorithmic changes depend on the scale: e.g. a change from
+quadratic to linear time gives a bigger speed-up the bigger the workflow. So
+quote speed-ups with their scale, and compare a few scales to see how a change
+scales.
 
 ## Requirements
 
@@ -49,7 +58,7 @@ pip install -e .
 cylc-ui-bench run -C ~/cylc-ui upstream/master my-branch
 
 # overnight: 4 sessions 30 minutes apart, at two workflow scales
-nohup cylc-ui-bench run -C ~/cylc-ui -n 4 -d 30 --scale 10x500x2 --scale 2x2500x2 \
+nohup cylc-ui-bench run -C ~/cylc-ui -n 4 -d 30 --scale 1x500x2 --scale 2x1000x2 \
   upstream/master my-branch > overnight.out 2>&1 &
 
 # re-summarise a run, or compare several
@@ -90,12 +99,13 @@ The main options of `cylc-ui-bench run`:
 | `REF...` | `master HEAD` | git refs to compare, the first is the baseline |
 | `-C DIR` | see below | cylc-ui checkout |
 | `-s SUITE` | all | suite to run (repeatable) |
-| `--scale SCALE` | suite's default | workload size (repeatable), e.g. `10x500x2` for `store` |
+| `--scale SCALE` | each suite's default | workload size (repeatable), e.g. `10x500x2` |
 | `-r N` | 3 | rounds per session, per scale |
 | `-i N` | per suite (`run -h`) | timed iterations per scenario, per round |
 | `-n N` | 1 | sessions |
 | `-d MINUTES` | 30 | wait between sessions |
 | `--only REGEX` | | only run scenarios matching REGEX |
+| `--install MODE` | `auto` | when to `yarn install` a ref's own `node_modules`: `auto` (if its `yarn.lock` or `.yarnrc.yml` differ from the checkout's), `always` or `never` |
 
 Environment variables:
 
@@ -110,11 +120,13 @@ Environment variables:
 ## How it works
 
 1. Each ref is resolved to a commit and checked out into a temporary git
-   worktree (detached, so your checkout is untouched), with `node_modules`
-   symlinked from the main checkout. These are reused for the whole run.
-   Note that every ref runs with the main checkout's dependencies; a warning
-   is logged if a ref's `yarn.lock` differs, and refs whose test setup needs
-   other dependencies (e.g. year-old ones expecting jsdom) fail to run.
+   worktree (detached, so your checkout is untouched). Refs with the same
+   dependencies as the checkout symlink its `node_modules`; others get their
+   own `yarn install` (see `--install`), shared by refs with the same
+   `yarn.lock` and removed at the end (~0.8 GB each, a few minutes to
+   install). The worktrees are reused for the whole run. Results record each
+   ref's DOM environment and key package versions, and the summary lists
+   those that differ.
 2. `suites/_common/` and each suite's files are copied into
    `tests/unit/_bench/` of each worktree. Vitest suites are run with vitest,
    using a production Vue build and `--expose-gc`; command suites run their
@@ -195,6 +207,12 @@ defineBench('tree', async () => {
   }
 })
 ```
+
+Keep suites working on older refs, which run with their own dependencies
+and test set-up: don't import cylc-ui's test helpers (e.g. `$tests/util`) or
+benchmarking libraries from the ref's `node_modules` (the harness times
+scenarios itself, so all refs are measured the same way), and mount views with
+`render.js`, which handles how different refs' views find their workflow.
 
 Mounting views in tests: don't use sinon stubs for services the views call
 (e.g. `$workflowService`). Sinon keeps every stub and its calls in a global

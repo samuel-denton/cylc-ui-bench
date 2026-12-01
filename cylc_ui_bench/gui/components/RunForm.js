@@ -117,11 +117,12 @@ export default {
 
         <div class="field">
           <label class="title">Scales</label>
-          <input v-model="form.scales" placeholder="default 10x500x2" size="40">
+          <input v-model="form.scales" placeholder="suite defaults" size="40">
           <div class="help">
             Synthetic workflow sizes, {{ options.suites.find((s) => s.scaled)?.scale_help }}. Separate several with spaces.
-            Applies to {{ options.suites.filter((s) => s.scaled).map((s) => s.name).join(', ') || 'no suites' }};
-            other suites run once per round.
+            If given, they apply to every scaled suite; otherwise each uses its default:
+            {{ options.suites.filter((s) => s.scaled).map((s) => s.name + ' ' + s.default_scales.join(' ')).join(', ') }}.
+            Other suites run once per round. Large scales can exhaust memory in tree (about 0.5 MiB per task).
           </div>
         </div>
 
