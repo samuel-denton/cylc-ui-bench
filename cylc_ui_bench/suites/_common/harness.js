@@ -2,7 +2,7 @@
 //
 // A suite's spec calls defineBench() with a setup function returning its
 // scenarios. Each scenario is one of:
-//   { fn, beforeAll?, beforeEach?, afterEach?, afterAll? }  timed with tinybench (ms)
+//   { fn, beforeAll?, beforeEach?, afterEach?, afterAll? }  timed (ms), see timed()
 //   { measure: async () => number, unit, iterations? }      a measured value, e.g. bytes,
 //                                                           repeated at most `iterations` times
 //   { skip: 'reason' }                                      not applicable to this ref
@@ -13,7 +13,6 @@
 //
 // Configured by the runner via env vars; results are appended to $BENCH_OUT as
 // one JSON line: {"meta": {...}, "results": [...]}.
-import { Bench } from 'tinybench'
 import { reactive, version as vueVersion } from 'vue'
 
 // loaded at runtime, as some refs' vite configs treat node: imports in
@@ -105,38 +104,50 @@ function stats (values) {
   }
 }
 
-async function timed (name, scenario) {
-  const bench = new Bench({
-    time: 0,
-    iterations: ITERATIONS,
-    warmupTime: 0,
-    warmupIterations: Math.min(3, ITERATIONS),
-    throws: false,
-  })
-  bench.add(name, scenario.fn, {
-    beforeAll: scenario.beforeAll,
-    afterAll: scenario.afterAll,
-    afterEach: scenario.afterEach,
-    // collect setup garbage now rather than during the timed run
-    async beforeEach () { await scenario.beforeEach?.(); gc() },
-  })
-  await bench.run()
-  const { result } = bench.tasks[0]
-  if (result.state !== 'completed') {
-    return { state: result.state, error: String(result.error?.stack ?? result.error ?? '') }
+const WARMUP = Math.min(3, ITERATIONS)
+
+// monotonic milliseconds from Node itself, as test environments (e.g.
+// happy-dom, jsdom) may replace `performance`
+const now = () => Number(process.hrtime.bigint()) / 1e6
+
+const errorText = (err) => String(err?.stack ?? err)
+
+/**
+ * Time a scenario: beforeAll, then for each of the warm-up and timed
+ * iterations beforeEach, collect garbage, time fn, afterEach; then afterAll.
+ *
+ * This deliberately doesn't use a benchmarking library: one from the ref's
+ * node_modules would differ between refs, in its API and in how it measures.
+ */
+async function timed (scenario) {
+  const samples = []
+  try {
+    await scenario.beforeAll?.()
+    for (let i = 0; i < WARMUP + ITERATIONS; i++) {
+      await scenario.beforeEach?.()
+      // collect setup garbage now rather than during the timed run
+      gc()
+      const start = now()
+      const ret = scenario.fn()
+      if (ret && typeof ret.then === 'function') await ret
+      const elapsed = now() - start
+      await scenario.afterEach?.()
+      if (i >= WARMUP) samples.push(elapsed)
+    }
+  } catch (err) {
+    try {
+      await scenario.afterAll?.()
+    } catch {
+      // report the original error
+    }
+    return { state: 'errored', error: errorText(err) }
   }
-  const l = result.latency
-  return {
-    state: 'completed',
-    samples: l.samplesCount,
-    mean: l.mean,
-    p50: l.p50,
-    p75: l.p75,
-    p99: l.p99,
-    min: l.min,
-    max: l.max,
-    rme: l.rme,
+  try {
+    await scenario.afterAll?.()
+  } catch (err) {
+    return { state: 'errored', error: errorText(err) }
   }
+  return { state: 'completed', ...stats(samples) }
 }
 
 async function measured (scenario) {
@@ -146,7 +157,7 @@ async function measured (scenario) {
     for (let i = 0; i < iterations; i++) values.push(await scenario.measure())
     return { state: 'completed', ...stats(values) }
   } catch (err) {
-    return { state: 'errored', error: String(err?.stack ?? err) }
+    return { state: 'errored', error: errorText(err) }
   }
 }
 
@@ -176,7 +187,7 @@ export function defineBench (suite, setup) {
       } else if (scenario.measure) {
         result = await measured(scenario)
       } else {
-        result = await timed(name, scenario)
+        result = await timed(scenario)
       }
       results.push({ name, unit, ...(scenario.ratio === false && { ratio: false }), ...result })
     }
