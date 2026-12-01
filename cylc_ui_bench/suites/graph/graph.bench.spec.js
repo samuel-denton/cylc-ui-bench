@@ -1,7 +1,7 @@
 // Graph view layout against a synthetic workflow with edges: the view's own
 // dot code and layout methods, with Graphviz (WebAssembly), but no rendering.
 import { defineBench, tryImport, workflowParams } from '../_common/harness.js'
-import { loadRenderer } from '../_common/render.js'
+import { OWNER, WORKFLOW_NAME, loadRenderer } from '../_common/render.js'
 import { makeWorkflow } from '../_common/workflow.js'
 
 // happy-dom can't measure rendered SVG, so give every node a typical size
@@ -9,7 +9,7 @@ const NODE_SIZE = Object.freeze({ width: 300, height: 60 })
 
 defineBench('graph', async () => {
   const params = workflowParams()
-  const wf = makeWorkflow({ ...params, user: 'owner', workflow: 'wf' })
+  const wf = makeWorkflow({ ...params, user: OWNER, workflow: WORKFLOW_NAME })
   const [renderer, Graph, graphviz] = await Promise.all([
     loadRenderer(),
     tryImport(() => import('@/views/Graph.vue')),
