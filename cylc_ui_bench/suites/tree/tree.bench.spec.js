@@ -78,13 +78,20 @@ defineBench('tree', async () => {
     ...memoryScenarios({ newStore: populated, mountIt: mountTree }),
   }
 
-  // check the tree really renders, for the run log
+  // check the tree really renders (or the timings would be of an empty view)
   await mounted()
-  const size = () => `${wrapper.findAll('.c-treeitem').length} tree items, ${wrapper.element.querySelectorAll('*').length} elements`
+  const items = () => wrapper.findAll('.c-treeitem').length
+  const size = () => `${items()} tree items, ${wrapper.element.querySelectorAll('*').length} elements`
   console.log(`rendered on mount: ${size()}`)
+  const rendered = items()
   await expandJobs()
   console.log(`rendered with jobs: ${size()}`)
   unmount()
+  if (!rendered) {
+    const skip = { skip: 'the Tree view rendered no tree items' }
+    const skipped = Object.entries(scenarios).map(([name, s]) => [name, { ...skip, unit: s.unit }])
+    return { params, counts: wf.counts, info, scenarios: Object.fromEntries(skipped) }
+  }
 
   return { params, counts: wf.counts, info, scenarios }
 })

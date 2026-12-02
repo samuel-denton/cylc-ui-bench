@@ -180,7 +180,7 @@ export function defineBench (suite, setup) {
     const results = []
     for (const [name, scenario] of Object.entries(scenarios)) {
       if (ONLY && !ONLY.test(name)) continue
-      const unit = scenario.measure ? scenario.unit : 'ms'
+      const unit = scenario.unit ?? 'ms'
       let result
       if (scenario.skip) {
         result = { state: 'skipped', reason: scenario.skip }

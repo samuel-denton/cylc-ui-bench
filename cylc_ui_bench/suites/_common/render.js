@@ -101,8 +101,11 @@ export async function loadRenderer () {
     newStore () {
       const store = createStore({ ...storeOptions.default, devtools: false })
       if (hasUserModule) {
+        // the User constructor's arguments have changed over time, so set the
+        // fields directly rather than call it
         const User = UserModel?.User ?? UserModel?.default
-        store.commit('user/SET_USER', typeof User === 'function' ? new User(user) : user)
+        const proto = typeof User === 'function' ? User.prototype : Object.prototype
+        store.commit('user/SET_USER', Object.assign(Object.create(proto), user))
       }
       return store
     },
