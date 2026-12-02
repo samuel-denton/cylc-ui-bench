@@ -262,7 +262,10 @@ class Runner:
         self.log(f"### installing dependencies for {ref['label']} ({datetime.now():%H:%M:%S})")
         start = time.monotonic()
         with open(self.log_path, 'ab') as log:
-            code = _run_command(['yarn', 'install', '--immutable'], path, dict(os.environ), log)
+            # older refs allow install scripts, so without this each install
+            # downloads that ref's Cypress binary (~0.7 GB), which isn't needed
+            env = {**os.environ, 'CYPRESS_INSTALL_BINARY': '0'}
+            code = _run_command(['yarn', 'install', '--immutable'], path, env, log)
         if code:
             raise RunError(f"yarn install failed for {ref['label']} (exit {code}), see {self.log_path}")
         self.log(f'    installed in {time.monotonic() - start:.0f}s')
