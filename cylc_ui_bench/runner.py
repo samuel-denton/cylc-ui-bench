@@ -29,6 +29,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from .refs import assign_names, keeps_name, parse_spec
 from .report import write_reports
 from .suites import COMMON_DIR, SUITES, Suite
 
@@ -212,12 +213,31 @@ class Runner:
     def resolve_refs(self) -> None:
         if self.config.fetch:
             _git(self.repo, 'fetch', '--all', '--quiet')
-        for ref in dict.fromkeys(self.config.refs):
+        aliases: Dict[str, Optional[str]] = {}
+        for spec in self.config.refs:
+            ref, alias = parse_spec(spec)
+            if ref in aliases and alias and aliases[ref] and alias != aliases[ref]:
+                raise RunError(f'{ref} is given two aliases: {aliases[ref]} and {alias}')
+            aliases[ref] = aliases.get(ref) or alias
+        for ref, alias in aliases.items():
             try:
                 sha = _git(self.repo, 'rev-parse', '--verify', '--quiet', f'{ref}^{{commit}}')
             except RunError:
                 raise RunError(f'unknown ref: {ref}') from None
-            self.refs.append({'ref': ref, 'sha': sha, 'label': f'{ref}@{sha[:8]}'})
+            date, _, subject = _git(self.repo, 'log', '-1', '--format=%cs%x00%s', sha).partition('\0')
+            self.refs.append({
+                'ref': ref, 'sha': sha, 'label': f'{ref}@{sha[:8]}', 'alias': alias,
+                'date': date, 'subject': subject,
+            })
+        try:
+            assign_names(self.refs, lambda ref: keeps_name(self.repo, ref))
+        except ValueError as exc:
+            raise RunError(str(exc)) from None
+
+    @staticmethod
+    def describe(ref: dict) -> str:
+        """A ref's name, with its label if that says more."""
+        return ref['name'] if ref['label'].startswith(f"{ref['name']}@") else f"{ref['name']} ({ref['label']})"
 
     def create_worktrees(self) -> None:
         tmp_base = Path(os.environ.get('BENCH_TMP') or Path.home() / '.cache' / 'cylc-ui-bench')
@@ -236,7 +256,7 @@ class Runner:
                 ref['node_modules'] = 'checkout'
                 if deps != checkout_deps:
                     self.log(
-                        f"WARNING: {ref['label']} has different dependencies to {self.repo},"
+                        f"WARNING: {self.describe(ref)} has different dependencies to {self.repo},"
                         ' but runs with its node_modules'
                     )
             elif deps in installed:
@@ -258,8 +278,8 @@ class Runner:
         """Install a ref's own node_modules (yarn uses its shared package cache)."""
         if not shutil.which('yarn'):
             raise RunError('yarn not found on PATH, needed to install dependencies')
-        self.update_status(current=f"installing dependencies for {ref['label']}")
-        self.log(f"### installing dependencies for {ref['label']} ({datetime.now():%H:%M:%S})")
+        self.update_status(current=f"installing dependencies for {ref['name']}")
+        self.log(f"### installing dependencies for {self.describe(ref)} ({datetime.now():%H:%M:%S})")
         start = time.monotonic()
         with open(self.log_path, 'ab') as log:
             # older refs allow install scripts, so without this each install
@@ -267,7 +287,7 @@ class Runner:
             env = {**os.environ, 'CYPRESS_INSTALL_BINARY': '0'}
             code = _run_command(['yarn', 'install', '--immutable'], path, env, log)
         if code:
-            raise RunError(f"yarn install failed for {ref['label']} (exit {code}), see {self.log_path}")
+            raise RunError(f"yarn install failed for {self.describe(ref)} (exit {code}), see {self.log_path}")
         self.log(f'    installed in {time.monotonic() - start:.0f}s')
 
     def cleanup(self) -> None:
@@ -349,7 +369,9 @@ class Runner:
         )
         self.log(f'run directory: {self.run_dir}')
         self.log(f'cylc-ui: {self.repo}')
-        self.log(f"refs: {', '.join(r['label'] for r in self.refs)}")
+        self.log('refs:')
+        for ref in self.refs:
+            self.log(f"  {ref['name']:<12} {ref['label']}  {ref['date']} {ref['subject']}")
 
         previous = signal.signal(signal.SIGTERM, raise_interrupt)
         state = 'done'
@@ -394,10 +416,10 @@ class Runner:
 
             description = (
                 f'session {session}/{c.sessions}, {suite.name} {scale},'
-                f" round {round_}/{c.rounds}: {ref['label']}"
+                f" round {round_}/{c.rounds}: {ref['name']}"
             )
             self.update_status(current=description)
-            self.log(f'=== [{i + 1}/{len(jobs)}] {description} ({datetime.now():%H:%M:%S})')
+            self.log(f'=== [{i + 1}/{len(jobs)}] {description} ({ref["label"]}, {datetime.now():%H:%M:%S})')
             env = {
                 **os.environ,
                 **suite.scale_env(scale),
@@ -407,6 +429,7 @@ class Runner:
                 'BENCH_SUITE': suite.name,
                 'BENCH_SCALE': scale,
                 'BENCH_LABEL': ref['label'],
+                'BENCH_REF_INFO': json.dumps(self.ref_info(ref)),
                 'BENCH_SESSION': str(session),
                 'BENCH_ROUND': str(round_),
                 'BENCH_ITERATIONS': str(c.iterations or suite.default_iterations),
@@ -437,11 +460,20 @@ class Runner:
                 self.update_status(failed=self.status['failed'] + 1)
             self.update_status(done=i + 1)
 
+    @staticmethod
+    def ref_info(ref: dict) -> dict:
+        """What results record about a ref, besides its label."""
+        return {
+            'name': ref['name'], 'ref': ref['ref'], 'sha': ref['sha'],
+            'commitDate': ref['date'], 'commitSubject': ref['subject'],
+        }
+
     def _record(self, suite: Suite, ref: dict, session: int, round_: int, scale: str, results: List[dict]):
         """Append results collected by a command suite."""
         meta = {
             'suite': suite.name,
             'label': ref['label'],
+            **self.ref_info(ref),
             'session': session,
             'round': round_,
             'date': datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z'),

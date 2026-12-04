@@ -29,7 +29,7 @@ export default {
       if (!options || form.refs.length) return
       const d = options.defaults
       Object.assign(form, {
-        refs: [...d.refs],
+        refs: d.refs.map((ref) => ({ ref, alias: '' })),
         suites: options.suites.map((s) => s.name),
         rounds: d.rounds,
         iterations: d.iterations,
@@ -40,7 +40,26 @@ export default {
     }, { immediate: true })
 
     const scales = computed(() => form.scales.split(/[\s,]+/).filter(Boolean))
-    const refs = computed(() => form.refs.map((r) => r.trim()).filter(Boolean))
+    const refs = computed(() => form.refs
+      .map(({ ref, alias }) => ({ ref: ref.trim(), alias: alias.trim() }))
+      .filter(({ ref }) => ref))
+
+    // the name each ref will be shown as (see refs.py): its alias, the ref
+    // itself if recognisable (HEAD, local branches, tags, <remote>/master), else refN
+    const names = computed(() => {
+      const named = new Set(props.options?.named_refs ?? ['HEAD'])
+      let position = 0
+      return form.refs.map(({ ref, alias }) => {
+        ref = ref.trim()
+        if (!ref) return ''
+        position++
+        return alias.trim() || (named.has(ref) ? ref : `ref${position}`)
+      })
+    })
+    const duplicateNames = computed(() => {
+      const seen = new Set()
+      return [...new Set(names.value.filter((n) => n && (seen.has(n) || !seen.add(n))))]
+    })
 
     const runCount = computed(() => {
       if (!props.options) return 0
@@ -85,7 +104,7 @@ export default {
     const iterationsHelp = computed(() => 'Default per suite: ' +
       (props.options?.suites ?? []).map((s) => `${s.name} ${s.default_iterations}`).join(', '))
 
-    return { form, error, submitting, runCount, refs, iterationsHelp, move, submit }
+    return { form, error, submitting, runCount, refs, names, duplicateNames, iterationsHelp, move, submit }
   },
   template: `
     <form @submit.prevent="submit">
@@ -95,17 +114,25 @@ export default {
         <div class="field">
           <label class="title">Git refs</label>
           <div v-for="(r, i) in form.refs" :key="i" class="ref-row">
-            <input v-model="form.refs[i]" list="git-refs" placeholder="branch, tag or commit">
+            <input v-model="r.ref" list="git-refs" placeholder="branch, tag or commit">
+            <input v-model="r.alias" class="alias" placeholder="alias (optional)" pattern="[A-Za-z0-9][\w.\-]{0,29}"
+              title="A short name to show this ref as: up to 30 letters, digits, '.', '_' or '-'">
+            <span class="ref-name" v-if="names[i]" title="shown as">→ <b>{{ names[i] }}</b></span>
             <button type="button" class="small" :disabled="i === 0" @click="move(i, -1)" title="move up">↑</button>
             <button type="button" class="small" :disabled="i === form.refs.length - 1" @click="move(i, 1)" title="move down">↓</button>
             <button type="button" class="small" :disabled="form.refs.length === 1" @click="form.refs.splice(i, 1)" title="remove">✕</button>
             <span v-if="i === 0" class="tag">baseline</span>
           </div>
-          <button type="button" @click="form.refs.push('')">+ add ref</button>
+          <button type="button" @click="form.refs.push({ ref: '', alias: '' })">+ add ref</button>
           <datalist id="git-refs">
             <option v-for="r in options.refs" :key="r" :value="r"></option>
           </datalist>
-          <div class="help">Each ref is compared with the first. Refs are resolved in {{ options.cylc_ui }}.</div>
+          <div class="help">
+            Each ref is compared with the first. Refs are resolved in {{ options.cylc_ui }}.
+            Results show each ref by name: its alias if given, else the ref itself if it's HEAD, a local
+            branch, a tag or e.g. upstream/master, else refN by position.
+          </div>
+          <p v-if="duplicateNames.length" class="error">More than one ref would be shown as {{ duplicateNames.join(', ') }}: give them different aliases.</p>
         </div>
 
         <div class="field">
@@ -151,7 +178,7 @@ export default {
         <p class="muted">{{ runCount }} suite runs in total.</p>
         <p v-if="activeRun" class="error">Run {{ activeRun }} is in progress; wait for it to finish or stop it before starting another.</p>
         <p v-if="error" class="error">{{ error }}</p>
-        <button type="submit" class="primary" :disabled="submitting || !!activeRun || !refs.length || !form.suites.length">
+        <button type="submit" class="primary" :disabled="submitting || !!activeRun || !refs.length || !form.suites.length || duplicateNames.length > 0">
           {{ submitting ? 'Starting…' : 'Start run' }}
         </button>
       </template>

@@ -19,6 +19,8 @@
   .swatch { display: inline-block; width: 0.8em; height: 0.8em; margin-right: 0.3em; border-radius: 50%; }
   #controls { border: 2px dashed #aaa; padding: 1em; color: #666; }
   #controls.over { border-color: #1f77b4; color: #1f77b4; }
+  .key td.subject { text-align: left; color: #555; max-width: 40em; }
+  .key td, .key th { text-align: left; }
 </style>
 </head>
 <body>
@@ -52,6 +54,54 @@ function unitScale (unit, value) {
 }
 const fmtV = (value, unit, [divisor, suffix] = unitScale(unit, value)) => `${fmt(value / divisor)} ${suffix}`
 
+// Short names for refs, shown in place of their "<ref>@<sha>" labels, with a
+// key: as recorded in the results, or for older results worked out as in
+// refs.py (the ref itself if recognisable, else refN by position).
+let KEY = []
+const NAMES = new Map()
+const COMMIT = /^[0-9a-f]{7,40}$/
+const REMOTE_MAIN = /^[^/]+\/(master|main)$/
+const guessKeeps = (ref) => ref === 'HEAD' || (!COMMIT.test(ref) && (!ref.includes('/') || REMOTE_MAIN.test(ref)))
+
+function buildKey () {
+  const entries = new Map()
+  for (const { meta } of runs) {
+    if (meta.label == null || entries.has(meta.label)) continue
+    const at = meta.label.lastIndexOf('@')
+    entries.set(meta.label, {
+      label: meta.label,
+      name: meta.name,
+      ref: meta.ref ?? (at > 0 ? meta.label.slice(0, at) : meta.label),
+      sha: meta.sha ?? (at > 0 ? meta.label.slice(at + 1) : ''),
+      date: meta.commitDate,
+      subject: meta.commitSubject,
+    })
+  }
+  KEY = [...entries.values()]
+  const taken = new Set(KEY.map((e) => e.name).filter(Boolean))
+  KEY.forEach((e, i) => {
+    if (e.name) return
+    const name = guessKeeps(e.ref) ? e.ref : `ref${i + 1}`
+    e.name = taken.has(name) ? `ref${i + 1}` : name
+    taken.add(e.name)
+  })
+  NAMES.clear()
+  for (const e of KEY) NAMES.set(e.label, e.name)
+}
+const nm = (label) => esc(NAMES.get(label) ?? label)
+const colour = (label) => COLOURS[Math.max(0, KEY.findIndex((e) => e.label === label)) % COLOURS.length]
+
+function renderKey () {
+  if (!KEY.length) return ''
+  const rows = KEY.map((e, i) => `<tr>
+    <td><span class="swatch" style="background:${colour(e.label)}"></span><b>${esc(e.name)}</b></td>
+    <td><code>${esc(e.ref)}</code></td><td><code>${esc(e.sha.slice(0, 8))}</code></td>
+    <td>${esc(e.date ?? '')}</td><td class="subject">${esc(e.subject ?? '')}</td>
+    <td>${i === 0 ? '<small>baseline</small>' : ''}</td></tr>`)
+  return `<section class="key"><h2>Refs</h2><table>
+    <tr><th>name</th><th>ref</th><th>commit</th><th>date</th><th>subject</th><th></th></tr>${rows.join('')}</table></section>`
+}
+
 const groupKey = ({ meta }) => JSON.stringify([meta.suite ?? 'store', meta.counts ?? meta.scale ?? meta.scaleName ?? null])
 
 function median (xs) {
@@ -66,7 +116,8 @@ function niceMax (v) {
 }
 
 function render () {
-  out.innerHTML = ''
+  buildKey()
+  out.innerHTML = renderKey()
   // one section per suite and workload size
   const groups = new Map()
   for (const run of runs) {
@@ -86,7 +137,6 @@ function render () {
 function renderGroup (group, stat) {
   const labels = [...new Set(group.map((r) => r.meta.label))]
   const scenarios = [...new Set(group.flatMap((r) => r.results.map((x) => x.name)))]
-  const colour = (label) => COLOURS[labels.indexOf(label) % COLOURS.length]
 
   // points[scenario][label] = one point per run; states[scenario][label] = other states seen
   const points = {}
@@ -138,7 +188,7 @@ function renderGroup (group, stat) {
   const notes = []
   const envs = Object.fromEntries(labels.map((l) => [l, [...new Set(group.filter((r) => r.meta.label === l).map((r) => r.meta.environment).filter(Boolean))]]))
   if (new Set(Object.values(envs).flat()).size > 1) {
-    notes.push(`<b>Warning:</b> refs ran in different DOM environments, so results partly compare those: ${labels.map((l) => `${esc(l)} ${esc(envs[l].join('/') || '?')}`).join(', ')}`)
+    notes.push(`<b>Warning:</b> refs ran in different DOM environments, so results partly compare those: ${labels.map((l) => `${nm(l)} ${esc(envs[l].join('/') || '?')}`).join(', ')}`)
   }
   const versions = {}
   for (const r of group) {
@@ -146,7 +196,7 @@ function renderGroup (group, stat) {
   }
   for (const [name, byLabel] of Object.entries(versions)) {
     if (new Set(Object.values(byLabel)).size > 1 || Object.keys(byLabel).length < labels.length) {
-      notes.push(`${esc(name)} differs: ${labels.map((l) => `${esc(l)} ${esc(byLabel[l] ?? '-')}`).join(', ')}`)
+      notes.push(`${esc(name)} differs: ${labels.map((l) => `${nm(l)} ${esc(byLabel[l] ?? '-')}`).join(', ')}`)
     }
   }
 
@@ -156,7 +206,7 @@ function renderGroup (group, stat) {
     ${notes.map((n) => `<p class="note">${n}</p>`).join('')}
     <p class="details">${group.length} runs, ${fmtDate(new Date(t0))} to ${fmtDate(new Date(t1))};
       ${details}. Values are the median over runs of each run's ${stat}; lower is better.</p>
-    <p class="legend">${labels.map((l) => `<span><span class="swatch" style="background:${colour(l)}"></span>${esc(l)}</span>`).join('')}</p>
+    <p class="legend">${labels.map((l) => `<span><span class="swatch" style="background:${colour(l)}"></span>${nm(l)}</span>`).join('')}</p>
     ${table(ctx)}
     ${speedupChart(ctx)}
     <h3>Per-run ${stat} over time</h3>
@@ -166,7 +216,7 @@ function renderGroup (group, stat) {
 }
 
 function table ({ labels, scenarios, points, states, units, noRatio, medians }) {
-  const head = `<tr><th>scenario</th>${labels.map((l) => `<th>${esc(l)}</th>`).join('')}</tr>`
+  const head = `<tr><th>scenario</th>${labels.map((l) => `<th>${nm(l)}</th>`).join('')}</tr>`
   const rows = scenarios.map((s) => {
     const base = medians[s][labels[0]]
     const scale = unitScale(units[s], base ?? Object.values(medians[s])[0] ?? 0)
@@ -215,7 +265,7 @@ function speedupChart ({ labels, scenarios, noRatio, medians, colour }) {
     for (const b of bars) {
       // with one comparison colour by result, otherwise by branch (see legend)
       const fill = others.length > 1 ? colour(b.l) : b.x >= 1 ? '#2a7d2a' : '#b22'
-      svg += `<rect x="${left}" y="${y + 2}" width="${xPos(b.x) - left}" height="${barH - 4}" fill="${fill}" opacity="0.85"><title>${esc(b.l)}</title></rect>`
+      svg += `<rect x="${left}" y="${y + 2}" width="${xPos(b.x) - left}" height="${barH - 4}" fill="${fill}" opacity="0.85"><title>${nm(b.l)}</title></rect>`
       svg += `<text x="${xPos(b.x) + 5}" y="${y + barH - 6}">${b.x.toFixed(2)}x</text>`
       y += barH
     }
@@ -223,8 +273,8 @@ function speedupChart ({ labels, scenarios, noRatio, medians, colour }) {
   }
   const height = y + 24
   svg += `<line x1="${xPos(1)}" x2="${xPos(1)}" y1="4" y2="${y}" stroke="#333" stroke-dasharray="4 3"/>`
-  svg += `<text x="${xPos(1)}" y="${height - 8}" text-anchor="middle" fill="#666">1x = ${esc(labels[0])}</text>`
-  return `<h3>Relative to ${esc(labels[0])} (baseline / value: higher is better, i.e. faster or smaller)</h3>
+  svg += `<text x="${xPos(1)}" y="${height - 8}" text-anchor="middle" fill="#666">1x = ${nm(labels[0])}</text>`
+  return `<h3>Relative to ${nm(labels[0])} (baseline / value: higher is better, i.e. faster or smaller)</h3>
     <svg width="${width}" height="${height}" font-size="12">${svg}</svg>`
 }
 
@@ -263,7 +313,7 @@ function scenarioChart (scenario, { labels, points, units, medians, colour, stat
     }
     for (const p of points[scenario]?.[l] ?? []) {
       const px = x(p.date, i)
-      const tip = `${l}\n${p.date.toLocaleString()}\n${stat} ${fmtV(p.value, unit)} (min ${fmtV(p.min, unit)}, max ${fmtV(p.max, unit)})`
+      const tip = `${NAMES.get(l) ?? l}\n${p.date.toLocaleString()}\n${stat} ${fmtV(p.value, unit)} (min ${fmtV(p.min, unit)}, max ${fmtV(p.max, unit)})`
       svg += `<line x1="${px}" x2="${px}" y1="${y(p.min)}" y2="${y(p.max)}" stroke="${c}" opacity="0.35"/>`
       svg += `<circle cx="${px}" cy="${y(p.value)}" r="3.5" fill="${c}"><title>${esc(tip)}</title></circle>`
     }

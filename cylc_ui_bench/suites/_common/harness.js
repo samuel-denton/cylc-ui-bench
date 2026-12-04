@@ -210,6 +210,8 @@ export function defineBench (suite, setup) {
       const meta = {
         suite,
         label: process.env.BENCH_LABEL ?? null,
+        // name, ref, sha, commitDate, commitSubject
+        ...JSON.parse(process.env.BENCH_REF_INFO ?? '{}'),
         session: process.env.BENCH_SESSION ? Number(process.env.BENCH_SESSION) : null,
         round: process.env.BENCH_ROUND ? Number(process.env.BENCH_ROUND) : null,
         date: new Date().toISOString(),

@@ -59,7 +59,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run.add_argument(
         'refs', nargs='*', metavar='REF', default=['master', 'HEAD'],
-        help='git refs to compare, the first is the baseline (default: master HEAD)',
+        help='git refs to compare, the first is the baseline (default: master HEAD);'
+             ' ALIAS=REF sets the short name results show the ref as',
     )
     run.add_argument(
         '-C', '--cylc-ui', metavar='DIR',

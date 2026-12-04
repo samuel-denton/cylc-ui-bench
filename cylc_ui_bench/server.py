@@ -24,7 +24,7 @@ from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 from .report import render_html
@@ -33,6 +33,7 @@ from .runner import (
     make_run_dir,
 )
 from .suites import SUITES
+from .refs import ALIAS, ALIAS_HELP, key, parse_spec
 from .summarise import load, summarise
 
 GUI_DIR = (Path(__file__).parent / 'gui').resolve()
@@ -87,6 +88,18 @@ def _is_runner(pid: Optional[int]) -> bool:
     return True
 
 
+def _config_key(refs: List[dict]) -> List[dict]:
+    """The key for a run's refs, from its config (names worked out if not recorded)."""
+    entries = key({'meta': {
+        'label': r['label'], 'name': r.get('name'), 'ref': r.get('ref'), 'sha': r.get('sha'),
+        'commitDate': r.get('date'), 'commitSubject': r.get('subject'),
+    }} for r in refs)
+    for entry, ref in zip(entries, refs):
+        entry['alias'] = ref.get('alias')
+        entry['node_modules'] = ref.get('node_modules')
+    return entries
+
+
 class Results:
     """The runs in a results directory, and runs launched from the GUI."""
 
@@ -135,12 +148,14 @@ class Results:
         local = config.get('host') in (None, socket.gethostname())
         if state == 'running' and local and not _is_runner(status.get('pid')):
             state = 'died'
+        ref_key = _config_key(config.get('refs', []))
         return {
             'id': path.name,
             'legacy': False,
             'state': state,
             'created': config.get('created') or status.get('started'),
-            'refs': [r['label'] for r in config.get('refs', [])],
+            'refs': [e['name'] for e in ref_key],
+            'key': ref_key,
             'suites': config.get('suites', []),
             'scales': config.get('scales', {}),
             'rounds': config.get('rounds'),
@@ -149,7 +164,6 @@ class Results:
             'delay': config.get('delay'),
             'only': config.get('only'),
             'install': config.get('install'),
-            'node_modules': {r['label']: r['node_modules'] for r in config.get('refs', []) if 'node_modules' in r},
             'host': config.get('host'),
             'total': status.get('total'),
             'done': status.get('done', 0),
@@ -167,12 +181,14 @@ class Results:
             runs = []
         metas = [r.get('meta', {}) for r in runs]
         dates = sorted(m['date'] for m in metas if m.get('date'))
+        ref_key = key(runs)
         return {
             'id': path.name,
             'legacy': True,
             'state': 'legacy',
             'created': dates[0] if dates else None,
-            'refs': list(dict.fromkeys(m.get('label') for m in metas)),
+            'refs': [e['name'] for e in ref_key],
+            'key': ref_key,
             'suites': sorted({m.get('suite', 'store') for m in metas}),
             'total': len(runs),
             'done': len(runs),
@@ -283,10 +299,24 @@ def config_from_request(body: dict, cylc_ui: Path) -> Config:
             raise RunError(f'{name} must be a list of strings')
         return [v.strip() for v in value if v.strip()]
 
-    refs = strings('refs', defaults.refs)
-    for ref in refs:
-        if ref.startswith('-'):
+    # refs, each a string or {"ref": ..., "alias": ...}, sent on as ALIAS=REF
+    refs = []
+    for item in body.get('refs', defaults.refs):
+        if isinstance(item, str):
+            item = {'ref': item}
+        if not isinstance(item, dict) or not isinstance(item.get('ref'), str):
+            raise RunError('refs must be a list of strings or {"ref", "alias"} objects')
+        ref = item['ref'].strip()
+        alias = (item.get('alias') or '').strip()
+        if not ref:
+            continue
+        if ref.startswith('-') or (parse_spec(ref)[1] and not alias):
             raise RunError(f'invalid ref: {ref}')
+        if alias and not ALIAS.fullmatch(alias):
+            raise RunError(f'invalid alias {alias!r}: {ALIAS_HELP}')
+        refs.append(f'{alias}={ref}' if alias else ref)
+    if not refs:
+        raise RunError('no refs given')
     only = body.get('only') or None
     if only is not None and not isinstance(only, str):
         raise RunError('only must be a string')
@@ -308,17 +338,27 @@ def config_from_request(body: dict, cylc_ui: Path) -> Config:
     )
 
 
-def _git_refs(repo: Path) -> List[str]:
+def _git_refs(repo: Path) -> Tuple[List[str], List[str]]:
+    """The repo's refs, newest first, and those that keep their name (see refs.py)."""
     def git(*args):
         return subprocess.run(
             ['git', '-C', str(repo), *args], capture_output=True, text=True, check=False,
         ).stdout.split()
     remotes = set(git('remote'))
-    refs = git(
-        'for-each-ref', '--sort=-committerdate', '--format=%(refname:short)',
+    refs, named = [], ['HEAD']
+    for line in git(
+        'for-each-ref', '--sort=-committerdate', '--format=%(refname)',
         'refs/heads', 'refs/remotes', 'refs/tags',
-    )
-    return [r for r in refs if not r.endswith('/HEAD') and r not in remotes]
+    ):
+        kind, short = line.split('/', 2)[1:]
+        if short.endswith('/HEAD') or short in remotes:
+            continue
+        refs.append(short)
+        if (kind == 'heads' and '/' not in short) or kind == 'tags' or (
+            kind == 'remotes' and short.split('/', 1)[1] in ('master', 'main')
+        ):
+            named.append(short)
+    return refs, named
 
 
 class GuiServer(ThreadingHTTPServer):
@@ -335,11 +375,13 @@ class GuiServer(ThreadingHTTPServer):
 
     def options(self) -> dict:
         defaults = asdict(Config())
+        refs, named = _git_refs(self.cylc_ui)
         return {
             'cylc_ui': str(self.cylc_ui),
             'results_dir': str(self.results.root),
             'host': socket.gethostname(),
-            'refs': _git_refs(self.cylc_ui),
+            'refs': refs,
+            'named_refs': named,
             'suites': [
                 {
                     'name': s.name,

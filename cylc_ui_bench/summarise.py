@@ -11,7 +11,9 @@ import json
 import statistics
 from collections import defaultdict
 from pathlib import Path
-from typing import Iterable, List
+from typing import Dict, Iterable, List
+
+from .refs import key
 
 STATS = ('p50', 'mean')
 
@@ -53,14 +55,36 @@ def summarise(runs: List[dict], stat: str = 'p50', markdown: bool = False) -> st
     if not runs:
         return 'no results\n'
     printer = _markdown if markdown else _text
-    return ''.join(_group(group, stat, printer) for group in groups(runs))
+    entries = key(runs)
+    names = {e['label']: e['name'] for e in entries}
+    return format_key(entries, markdown) + ''.join(
+        _group(group, stat, printer, names) for group in groups(runs)
+    )
 
 
-def differences(runs: List[dict], labels: List[str]) -> List[str]:
+def format_key(entries: List[dict], markdown: bool = False) -> str:
+    """The key from ref names to refs, the first being the baseline."""
+    rows = [
+        [e['name'], e['ref'], e['sha'][:8], e['date'] or '', e['subject'] or '', '(baseline)' if i == 0 else '']
+        for i, e in enumerate(entries)
+    ]
+    if markdown:
+        lines = ['| name | ref | commit | date | subject | |', '|---|---|---|---|---|---|']
+        lines += ['| ' + ' | '.join(f'`{c}`' if j < 3 and c else c for j, c in enumerate(row)) + ' |' for row in rows]
+        return '**Refs**\n\n' + '\n'.join(lines) + '\n\n'
+    widths = [max(len(row[i]) for row in rows) for i in range(4)]
+    lines = [
+        ('  ' + '  '.join(c.ljust(w) for c, w in zip(row[:4], widths)) + f'  {row[4]}  {row[5]}').rstrip()
+        for row in rows
+    ]
+    return 'refs:\n' + '\n'.join(lines) + '\n'
+
+
+def differences(runs: List[dict], labels: List[str], names: Dict[str, str]) -> List[str]:
     """Describe how the labels' environments and package versions differ."""
-    def per_label(key):
+    def per_label(field):
         return {
-            label: {json.dumps(r['meta'].get(key), sort_keys=True) for r in runs if r['meta']['label'] == label}
+            names[label]: {json.dumps(r['meta'].get(field), sort_keys=True) for r in runs if r['meta']['label'] == label}
             for label in labels
         }
 
@@ -78,7 +102,7 @@ def differences(runs: List[dict], labels: List[str]) -> List[str]:
     for name, by_label in versions.items():
         if len(set(by_label.values())) > 1 or len(by_label) < len(labels):
             notes.append(
-                f'{name} differs: ' + ', '.join(f"{label} {by_label.get(label, '-')}" for label in labels)
+                f'{name} differs: ' + ', '.join(f"{names[label]} {by_label.get(label, '-')}" for label in labels)
             )
     return notes
 
@@ -99,7 +123,7 @@ def scale_unit(unit: str, value: float):
     return 1, unit
 
 
-def _group(runs, stat, printer):
+def _group(runs, stat, printer, names):
     warnings = []
     for key in ('vue', 'vueBuild', 'gc', 'iterations'):
         values = {json.dumps(r['meta'].get(key), sort_keys=True) for r in runs}
@@ -107,7 +131,7 @@ def _group(runs, stat, printer):
             warnings.append(f'WARNING: runs differ in {key}: {sorted(values)}')
 
     labels = list(dict.fromkeys(r['meta']['label'] for r in runs))
-    warnings += differences(runs, labels)
+    warnings += differences(runs, labels, names)
     scenarios = list(dict.fromkeys(res['name'] for r in runs for res in r['results']))
     units = {}
     no_ratio = set()
@@ -168,7 +192,7 @@ def _group(runs, stat, printer):
     if meta.get('iterations'):
         details.append(f"{meta['iterations']} iterations/run")
     details.append(f'{len(runs)} runs')
-    return printer(heading, ', '.join(details), warnings, labels, rows, stat)
+    return printer(heading, ', '.join(details), warnings, [names[label] for label in labels], rows, stat)
 
 
 def _text(heading, details, warnings, labels, rows, stat):
