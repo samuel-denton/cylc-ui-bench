@@ -6,6 +6,8 @@ export default {
   props: {
     options: { type: Object, default: null },
     activeRun: { type: String, default: null },
+    /** settings to start from, e.g. copied from a run to re-test (see RunDetail) */
+    draft: { type: Object, default: null },
   },
   emits: ['started'],
   setup (props, { emit }) {
@@ -25,8 +27,22 @@ export default {
     const submitting = ref(false)
 
     // fill in defaults once the server's options arrive
+    function applyDraft (draft) {
+      const known = new Set(props.options.suites.map((s) => s.name))
+      for (const [field, value] of Object.entries(draft)) {
+        if (field === 'from' || value === undefined || value === null) continue
+        if (field === 'suites') {
+          form.suites = value.filter((s) => known.has(s))
+        } else if (field in form) {
+          form[field] = value
+        }
+      }
+    }
+
+    let initialised = false
     watch(() => props.options, (options) => {
-      if (!options || form.refs.length) return
+      if (!options || initialised) return
+      initialised = true
       const d = options.defaults
       Object.assign(form, {
         refs: d.refs.map((ref) => ({ ref, alias: '' })),
@@ -37,6 +53,7 @@ export default {
         delay: d.delay,
         install: d.install,
       })
+      if (props.draft) applyDraft(props.draft)
     }, { immediate: true })
 
     const scales = computed(() => form.scales.split(/[\s,]+/).filter(Boolean))
@@ -109,14 +126,18 @@ export default {
   template: `
     <form @submit.prevent="submit">
       <h2>New run</h2>
+      <p v-if="draft" class="note">
+        Copied from run {{ draft.from }}, with its refs pinned to the commits it tested
+        (aliased with the names they had). Edit anything, then start it.
+      </p>
       <p v-if="!options" class="muted">Loading…</p>
       <template v-else>
         <div class="field">
           <label class="title">Git refs</label>
           <div v-for="(r, i) in form.refs" :key="i" class="ref-row">
             <input v-model="r.ref" list="git-refs" placeholder="branch, tag or commit">
-            <input v-model="r.alias" class="alias" placeholder="alias (optional)" pattern="[A-Za-z0-9][\w.\-]{0,29}"
-              title="A short name to show this ref as: up to 30 letters, digits, '.', '_' or '-'">
+            <input v-model="r.alias" class="alias" placeholder="alias (optional)" pattern="[A-Za-z0-9][\w.\/\-]{0,39}"
+              title="A short name to show this ref as: up to 40 letters, digits, '.', '_', '-' or '/'">
             <span class="ref-name" v-if="names[i]" title="shown as">→ <b>{{ names[i] }}</b></span>
             <button type="button" class="small" :disabled="i === 0" @click="move(i, -1)" title="move up">↑</button>
             <button type="button" class="small" :disabled="i === form.refs.length - 1" @click="move(i, 1)" title="move down">↓</button>

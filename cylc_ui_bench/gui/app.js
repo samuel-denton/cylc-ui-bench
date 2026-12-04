@@ -13,6 +13,8 @@ const App = {
     const options = ref(null)
     const runs = ref([])
     const selected = ref(fromHash())
+    // settings for the new run form, e.g. copied from a run to re-test
+    const draft = ref(null)
     const error = ref(null)
     let timer = null
 
@@ -27,10 +29,13 @@ const App = {
       }
     }
 
-    function select (id) {
+    function select (id, newDraft = null) {
+      draft.value = newDraft
       selected.value = id
       location.hash = id ? `run=${encodeURIComponent(id)}` : ''
     }
+
+    const onRetest = (newDraft) => select(null, newDraft)
 
     async function onStarted (id) {
       await refresh()
@@ -53,7 +58,7 @@ const App = {
       window.removeEventListener('hashchange', onHash)
     })
 
-    return { options, runs, selected, error, activeRun, refresh, select, onStarted }
+    return { options, runs, selected, draft, error, activeRun, refresh, select, onRetest, onStarted }
   },
   template: `
     <header>
@@ -67,8 +72,8 @@ const App = {
       </aside>
       <main>
         <p v-if="error" class="error">{{ error }}</p>
-        <run-detail v-if="selected" :key="selected" :run-id="selected" @changed="refresh"></run-detail>
-        <run-form v-else :options="options" :active-run="activeRun" @started="onStarted"></run-form>
+        <run-detail v-if="selected" :key="selected" :run-id="selected" @changed="refresh" @retest="onRetest"></run-detail>
+        <run-form v-else :key="draft?.from ?? 'new'" :options="options" :draft="draft" :active-run="activeRun" @started="onStarted"></run-form>
       </main>
     </div>
   `,

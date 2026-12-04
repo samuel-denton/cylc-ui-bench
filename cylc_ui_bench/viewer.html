@@ -29,6 +29,7 @@
   Open or drop <code>.jsonl</code> results files: <input type="file" id="files" multiple accept=".jsonl">
   &nbsp; Statistic per run:
   <select id="stat"><option value="p50">median (p50)</option><option value="mean">mean</option></select>
+  &nbsp; <label title="Show all suites and scales in one table and set of charts"><input type="checkbox" id="combine"> Combine suites</label>
 </div>
 <div id="out"></div>
 <script id="data" type="application/x-ndjson"></script>
@@ -115,12 +116,39 @@ function niceMax (v) {
   return [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].map((f) => f * p).find((n) => n >= v)
 }
 
+const scaleText = ({ scaleName, counts }) =>
+  scaleName && scaleName !== 'default' ? scaleName : counts ? `${counts.tasks} tasks, ${counts.cycles} cycles` : ''
+
+/**
+ * All runs as one group: scenarios are prefixed with their suite (and their
+ * scale, if the suite ran at several), and per-suite details are summarised.
+ */
+function combined (runs) {
+  const scales = new Map() // suite: set of scales
+  const iterations = new Map() // suite: set of iterations
+  for (const { meta } of runs) {
+    const suite = meta.suite ?? 'store'
+    if (!scales.has(suite)) { scales.set(suite, new Set()); iterations.set(suite, new Set()) }
+    scales.get(suite).add(scaleText(meta))
+    if (meta.iterations) iterations.get(suite).add(meta.iterations)
+  }
+  const iterationsText = [...iterations].filter(([, i]) => i.size).map(([s, i]) => `${s} ${[...i].join('/')}`).join(', ')
+  return runs.map(({ meta, results }) => {
+    const suite = meta.suite ?? 'store'
+    const prefix = scales.get(suite).size > 1 ? `${suite} ${scaleText(meta)}: ` : `${suite}: `
+    return {
+      meta: { ...meta, suite: 'all suites', counts: null, scale: null, scaleName: null, iterations: null, iterationsText },
+      results: results.map((x) => ({ ...x, name: prefix + x.name })),
+    }
+  })
+}
+
 function render () {
   buildKey()
   out.innerHTML = renderKey()
-  // one section per suite and workload size
+  // one section per suite and workload size, or one for everything
   const groups = new Map()
-  for (const run of runs) {
+  for (const run of combineBox.checked ? combined(runs) : runs) {
     const key = groupKey(run)
     if (!groups.has(key)) groups.set(key, [])
     groups.get(key).push(run)
@@ -167,7 +195,7 @@ function renderGroup (group, stat) {
   const dates = group.map((r) => new Date(r.meta.date))
   const t0 = Math.min(...dates)
   const t1 = Math.max(...dates)
-  const { suite = 'store', counts, scaleName, vue, vueBuild, node, iterations, gc } = group[0].meta
+  const { suite = 'store', counts, scaleName, vue, vueBuild, node, iterations, iterationsText, gc } = group[0].meta
   const ctx = { labels, scenarios, points, states, units, noRatio, medians, colour, stat, t0, t1 }
 
   let heading = esc(suite)
@@ -182,6 +210,7 @@ function renderGroup (group, stat) {
     `node ${esc(node)}`,
     gc !== undefined && `forced gc: ${esc(gc)}`,
     iterations && `${iterations} iterations/run`,
+    iterationsText && `iterations/run: ${esc(iterationsText)}`,
   ].filter(Boolean).join(', ')
 
   // warn about differing DOM environments, and list differing package versions
@@ -334,6 +363,14 @@ async function load (files) {
 const controls = document.getElementById('controls')
 document.getElementById('files').addEventListener('change', (e) => load(e.target.files))
 statSelect.addEventListener('change', render)
+
+// remembered between reports (file:// pages may not have storage)
+const combineBox = document.getElementById('combine')
+try { combineBox.checked = localStorage.getItem('cylc-ui-bench.combine') === 'true' } catch {}
+combineBox.addEventListener('change', () => {
+  try { localStorage.setItem('cylc-ui-bench.combine', combineBox.checked) } catch {}
+  render()
+})
 document.addEventListener('dragover', (e) => { e.preventDefault(); controls.classList.add('over') })
 document.addEventListener('dragleave', () => controls.classList.remove('over'))
 document.addEventListener('drop', (e) => {

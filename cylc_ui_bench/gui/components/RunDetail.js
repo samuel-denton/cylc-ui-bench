@@ -6,7 +6,7 @@ export default {
   props: {
     runId: { type: String, required: true },
   },
-  emits: ['changed'],
+  emits: ['changed', 'retest'],
   setup (props, { emit }) {
     const run = ref(null)
     const error = ref(null)
@@ -42,17 +42,47 @@ export default {
       }
     }
 
+    // a new run's settings, with refs pinned to the commits this run tested,
+    // aliased with the names they had (unless that was just their position)
+    function retest () {
+      const r = run.value
+      const draft = {
+        from: r.id,
+        refs: r.key.map((e, i) => ({
+          ref: e.sha ? e.sha.slice(0, 12) : e.ref,
+          alias: e.alias || (e.name === `ref${i + 1}` ? '' : e.name),
+        })),
+        suites: r.suites,
+      }
+      if (!r.legacy) {
+        Object.assign(draft, {
+          scales: (r.requested_scales ?? []).join(' '),
+          rounds: r.rounds,
+          iterations: r.iterations,
+          sessions: r.sessions,
+          delay: r.delay,
+          only: r.only ?? '',
+          fetch: r.fetch,
+          install: r.install,
+        })
+      }
+      emit('retest', draft)
+    }
+
     watch(() => run.value?.state, (state, old) => { if (old && state !== old) emit('changed') })
     load()
     onUnmounted(() => clearTimeout(timer))
 
-    return { run, error, stopping, active, hasNodeModules, reportURL, stop, fmtDate }
+    return { run, error, stopping, active, hasNodeModules, reportURL, stop, retest, fmtDate }
   },
   template: `
     <div>
       <p v-if="error" class="error">{{ error }}</p>
       <template v-if="run">
-        <h2>{{ run.id }} <span :class="['state', run.state]">{{ run.state }}</span></h2>
+        <h2>
+          {{ run.id }} <span :class="['state', run.state]">{{ run.state }}</span>
+          <button class="retest" @click="retest" title="Open a new run with this run's settings, to edit before starting">Re-test</button>
+        </h2>
         <table class="key">
           <tr><th>name</th><th>ref</th><th>commit</th><th>date</th><th>subject</th><th v-if="hasNodeModules">node_modules</th></tr>
           <tr v-for="(e, i) in run.key" :key="e.label">

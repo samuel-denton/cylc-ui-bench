@@ -319,7 +319,9 @@ class Runner:
             **asdict(c),
             'cylc_ui': str(self.repo),
             'suites': [s.name for s in self.suites],
+            # per suite, as run; requested_scales is what was asked for (if anything)
             'scales': self.scales,
+            'requested_scales': list(c.scales),
             'refs': self.refs,
             'host': socket.gethostname(),
             'user': os.environ.get('USER'),

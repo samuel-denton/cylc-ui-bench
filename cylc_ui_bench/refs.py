@@ -16,8 +16,8 @@ import subprocess
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
-ALIAS = re.compile(r'[A-Za-z0-9][\w.-]{0,29}')
-ALIAS_HELP = 'up to 30 letters, digits, ".", "_" or "-", starting with a letter or digit'
+ALIAS = re.compile(r'[A-Za-z0-9][\w./-]{0,39}')
+ALIAS_HELP = 'up to 40 letters, digits, ".", "_", "-" or "/", starting with a letter or digit'
 _SPEC = re.compile(rf'({ALIAS.pattern})=(.+)')
 _COMMIT = re.compile(r'[0-9a-f]{7,40}')
 _REMOTE_MAIN = re.compile(r'[^/]+/(master|main)')

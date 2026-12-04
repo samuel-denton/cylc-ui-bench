@@ -88,6 +88,20 @@ def _is_runner(pid: Optional[int]) -> bool:
     return True
 
 
+def _requested_scales(config: dict) -> List[str]:
+    """The scales a run asked for; for runs that didn't record them, the
+    scales if every scaled suite ran the same ones (else defaults were used)."""
+    if 'requested_scales' in config:
+        return config['requested_scales']
+    scaled = [
+        scales for name, scales in (config.get('scales') or {}).items()
+        if name in SUITES and SUITES[name].scaled
+    ]
+    if scaled and all(s == scaled[0] for s in scaled):
+        return scaled[0]
+    return []
+
+
 def _config_key(refs: List[dict]) -> List[dict]:
     """The key for a run's refs, from its config (names worked out if not recorded)."""
     entries = key({'meta': {
@@ -164,6 +178,8 @@ class Results:
             'delay': config.get('delay'),
             'only': config.get('only'),
             'install': config.get('install'),
+            'fetch': config.get('fetch'),
+            'requested_scales': _requested_scales(config),
             'host': config.get('host'),
             'total': status.get('total'),
             'done': status.get('done', 0),
